@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE suite SYSTEM "https://testng.org/testng-1.0.dtd">
+
+<!--
+  Parallel execution: each Cucumber scenario runs on its own browser thread.
+  data-provider-thread-count = number of concurrent browser windows.
+  Increase for more parallelism (requires matching CI/CD resources).
+-->
+<suite name="Selenium Parallel Suite"
+       verbose="1"
+       data-provider-thread-count="4">
+
+    <test name="All Web Controls - Parallel">
+        <classes>
+            <class name="com.selenium.tests.runners.ParallelRunner"/>
+        </classes>
+    </test>
+
+</suite>
