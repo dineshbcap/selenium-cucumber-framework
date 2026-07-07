@@ -11,6 +11,10 @@ import io.cucumber.java.Scenario;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import java.util.Set;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
+
 /**
  * Cucumber lifecycle hooks — runs setup and teardown around each scenario.
  *
@@ -54,25 +58,88 @@ public class Hooks {
     private static final Logger log = LogManager.getLogger(Hooks.class);
 
     /**
+     * Browser names recognised as tags. A feature or scenario tagged with one of
+     * these (e.g. {@code @firefox}) overrides {@code config.properties}/{@code -Dbrowser}
+     * for that scenario only — letting different scenarios in the same parallel run
+     * launch different browsers.
+     */
+    private static final Set<String> BROWSER_TAGS =
+            Set.of("chrome", "firefox", "edge", "safari", "remote");
+
+    /**
+     * Guards Safari against running concurrently with any other browser.
+     *
+     * <p>safaridriver only reliably intercepts native JS dialogs (alert/confirm/prompt)
+     * when Safari is the only active WebDriver session on the machine — with two or
+     * more other browsers automating at the same instant, {@code alertIsPresent()}
+     * never fires, even with a very long wait. Safari scenarios take the exclusive
+     * write lock; every other browser takes the shared read lock, so non-Safari
+     * scenarios still run fully in parallel with each other, but never overlap with
+     * a Safari scenario.</p>
+     */
+    private static final ReentrantReadWriteLock SAFARI_EXCLUSIVITY_LOCK =
+            new ReentrantReadWriteLock(true);
+
+    /** The lock this scenario's thread acquired in {@link #setUp}; released in {@link #tearDown}. */
+    private Lock scenarioLock;
+
+    /**
      * Runs before each Cucumber scenario — launches a fresh browser.
      *
      * <p>{@code order = 0} means this runs first if multiple {@code @Before} hooks
-     * are registered in the project. {@link DriverFactory#createDriver()} reads the
-     * browser type from config/system properties and stores the instance in
+     * are registered in the project. The browser is resolved via {@link #resolveBrowser}
+     * and {@link DriverFactory#createDriver(String)} stores the instance in
      * {@link DriverManager} for thread-safe access.</p>
      *
      * @param scenario the current Cucumber {@link Scenario}
      */
     @Before(order = 0)
     public void setUp(Scenario scenario) {
+        String browser = resolveBrowser(scenario);
+
+        // Acquired before the driver is created and held until tearDown quits it,
+        // so Safari never launches (or runs) alongside another browser.
+        scenarioLock = "safari".equals(browser)
+                ? SAFARI_EXCLUSIVITY_LOCK.writeLock()
+                : SAFARI_EXCLUSIVITY_LOCK.readLock();
+        scenarioLock.lock();
+
         log.info("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
         log.info("START: {} [Thread: {}]", scenario.getName(),
                 Thread.currentThread().getName());
         log.info("Tags:  {}", scenario.getSourceTagNames());
+        log.info("Browser: {}", browser);
         log.info("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
 
         // Creates and registers the WebDriver for this thread
-        DriverFactory.createDriver();
+        DriverFactory.createDriver(browser);
+    }
+
+    /**
+     * Resolves which browser to launch for {@code scenario}.
+     *
+     * <p>Scans {@link Scenario#getSourceTagNames()} — which includes both feature-level
+     * and scenario-level tags — for a recognised browser name. Feature-level tags apply
+     * to every scenario in the file; a scenario-level tag placed directly above the
+     * scenario overrides it, since Cucumber lists the scenario's own tags after the
+     * feature's tags and the last match wins here.</p>
+     *
+     * <p>Falls back to {@link ConfigReader#getBrowser()} (i.e. {@code config.properties}
+     * or {@code -Dbrowser}) when no browser tag is present.</p>
+     *
+     * @param scenario the current Cucumber {@link Scenario}
+     * @return the resolved browser name (chrome, firefox, edge, safari, remote)
+     */
+    private String resolveBrowser(Scenario scenario) {
+        String resolved = null;
+        for (String tag : scenario.getSourceTagNames()) {
+            String candidate = tag.startsWith("@") ? tag.substring(1) : tag;
+            candidate = candidate.toLowerCase();
+            if (BROWSER_TAGS.contains(candidate)) {
+                resolved = candidate;
+            }
+        }
+        return resolved != null ? resolved : ConfigReader.getBrowser();
     }
 
     /**
@@ -107,8 +174,14 @@ public class Hooks {
             }
         } finally {
             log.info("END: {} — Status: {}", scenario.getName(), scenario.getStatus());
-            // Always quit the browser — even if the screenshot step above failed
-            DriverManager.removeDriver();
+            try {
+                // Always quit the browser — even if the screenshot step above failed
+                DriverManager.removeDriver();
+            } finally {
+                // Release only after the browser has fully quit, so the exclusivity
+                // window covers Safari's entire lifetime, not just its setup.
+                scenarioLock.unlock();
+            }
         }
     }
 

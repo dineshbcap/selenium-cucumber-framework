@@ -84,7 +84,23 @@ public class DriverFactory {
      * @throws IllegalArgumentException if the browser name is not recognised
      */
     public static WebDriver createDriver() {
-        String browser  = ConfigReader.getBrowser();
+        return createDriver(ConfigReader.getBrowser());
+    }
+
+    /**
+     * Creates a fully configured {@link WebDriver} for an explicitly given browser,
+     * bypassing {@code config.properties}/{@code -Dbrowser}.
+     *
+     * <p>Used by {@link com.selenium.tests.hooks.Hooks#setUp} when a scenario or
+     * feature carries a recognised browser tag (e.g. {@code @firefox}), so that
+     * different scenarios running on different parallel threads can each launch a
+     * different browser.</p>
+     *
+     * @param browser the browser name (chrome, firefox, edge, safari, remote)
+     * @return the newly created and configured {@link WebDriver}
+     * @throws IllegalArgumentException if the browser name is not recognised
+     */
+    public static WebDriver createDriver(String browser) {
         boolean headless = ConfigReader.isHeadless();
 
         log.info("Creating [{}] driver  headless={}  thread={}",
