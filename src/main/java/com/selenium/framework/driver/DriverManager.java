@@ -1,8 +1,10 @@
 package com.selenium.framework.driver;
 
+import com.selenium.framework.config.ConfigReader;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.openqa.selenium.WebDriver;
+import org.openqa.selenium.safari.SafariDriver;
 
 /**
  * Thread-safe holder for {@link WebDriver} instances.
@@ -98,12 +100,43 @@ public class DriverManager {
                 // driver.close() only closes the focused window — do NOT use it here.
                 driver.quit();
                 log.debug("Driver quit on thread: {}", Thread.currentThread().getName());
+
+                if (driver instanceof SafariDriver) {
+                    forceQuitSafariIfConfigured();
+                }
             } catch (Exception e) {
                 log.warn("Exception while quitting driver: {}", e.getMessage());
             } finally {
                 // Remove the thread-local entry to prevent memory leaks in thread pools
                 driverThread.remove();
             }
+        }
+    }
+
+    /**
+     * Terminates the {@code Safari.app} process when {@code safari.force.quit=true}.
+     *
+     * <p>{@link WebDriver#quit()} ends the automation session and closes its window,
+     * but — unlike Chrome/Firefox, which each own a dedicated browser process — it does
+     * not terminate {@code Safari.app} itself, since Safari is a single system-wide
+     * instance. It stays resident in the background, same as manually closing every
+     * window without {@code Cmd+Q}.</p>
+     *
+     * <p>Off by default: forcing a quit closes any Safari windows open at the time,
+     * including ones unrelated to the test run. Only enable on a dedicated CI/test
+     * machine via {@code safari.force.quit=true}.</p>
+     */
+    private static void forceQuitSafariIfConfigured() {
+        if (!ConfigReader.getBoolean("safari.force.quit", false)) {
+            return;
+        }
+        try {
+            new ProcessBuilder("osascript", "-e", "quit app \"Safari\"")
+                    .start()
+                    .waitFor();
+            log.debug("Force-quit Safari.app (safari.force.quit=true)");
+        } catch (Exception e) {
+            log.warn("Failed to force-quit Safari.app: {}", e.getMessage());
         }
     }
 
